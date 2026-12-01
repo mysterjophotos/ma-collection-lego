@@ -1073,7 +1073,10 @@ function plusLabel(){ const c = plusCtx(), a = document.querySelector('#tabs a.a
 // Lecture par la caméra (BarcodeDetector de Chrome Android) ; à défaut, photo ou saisie manuelle.
 const SCAN_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2"/><path d="M7 8v8M10 8v8M13 8v8M16 8v8"/></svg>';
 let CODES = null, codesLoading = null;
-function loadCodes(){ if (CODES || codesLoading) return codesLoading; codesLoading = fetch('codes.json').then(r => r.ok ? r.json() : {}).catch(() => ({})).then(j => { CODES = j || {}; return CODES; }); return codesLoading; }
+let DMC = {};
+function loadCodes(){ if (CODES || codesLoading) return codesLoading; const dm = fetch('dmcodes.json').then(r => r.ok ? r.json() : {}).catch(() => ({})).then(j => { DMC = j || {}; }); codesLoading = Promise.all([fetch('codes.json').then(r => r.ok ? r.json() : {}).catch(() => ({})), dm]).then(([j]) => { CODES = j || {}; return CODES; }); return codesLoading; }
+// Data Matrix des boîtes de minifigurines : les 7 premiers chiffres identifient le personnage (le reste varie d'une boîte à l'autre).
+const dm7 = raw => { const t = String(raw || '').trim(), m = t.match(/\d{7}/); return m ? m[0] : t; };
 const ckey = c => String(c || '').replace(/\D/g, '').replace(/^0+/, '');
 const isCMF = ref => /^710\d\d$/.test(String(ref));
 const isProductCode = (code, fmt) => /^(ean|upc)/.test(fmt || '') || (!fmt && /^\d{8,14}$/.test(code) && code.length !== 7);
@@ -1084,7 +1087,12 @@ function refForCode(code){
   if (CODES) for (const [ref, arr] of Object.entries(CODES)) if (arr.some(x => ckey(x) === k)) return ref;
   return null;
 }
-function dmInfo(code){ return (state.model.codes || []).find(c => c.type === 'DM' && c.code === code) || null; }
+// Personnage d'un Data Matrix : associations apprises (Drive) d'abord, puis liste communautaire embarquée (dmcodes.json).
+function dmInfo(code){
+  const k = dm7(code); if (!k) return null;
+  const m = (state.model.codes || []).find(c => c.type === 'DM' && dm7(c.code) === k); if (m) return m;
+  const d = DMC[k]; return d ? { code: k, type: 'DM', ref: d[0], fig: d[1] || '', src: 'liste' } : null;
+}
 
 // Code-barres d'une référence : saisi à la main (Drive) d'abord, puis base Brickset.
 function eanOf(ref){
@@ -1152,7 +1160,7 @@ function gotCodes(list, force){
     handleCode(code, r.format || '');
   }
 }
-function handleCode(code, fmt, manual){ if (SC.onCode) SC.onCode(code, fmt, manual); }
+function handleCode(code, fmt, manual){ if (fmt !== 'ref' && !isProductCode(code, fmt)) code = dm7(code); if (SC.onCode) SC.onCode(code, fmt, manual); }
 function scanMsg(html){ const p = $('#scanpane'); if (p) p.innerHTML = html; }
 function scanLog(icon, text){ SC.log.unshift(`<div><span>${icon}</span><span>${text}</span></div>`); SC.log = SC.log.slice(0, 6); const l = $('#scanlog'); if (l) l.innerHTML = SC.log.join(''); }
 // Code produit inconnu : on propose de l'associer à une référence, puis on reprend le traitement.
@@ -1244,9 +1252,9 @@ function invFigAdd(s, code, figId){
   if (!inv.present.includes(s.id)) inv.present.push(s.id);
   inv.lastSeries = s.id;
   const k = dmInfo(code);
-  if (!k || (figId && !k.fig)) commitQuiet(m => { m.codes = m.codes || []; const e = m.codes.find(c => c.type === 'DM' && c.code === code); if (e) { e.fig = figId || e.fig; e.ref = s.ref; } else m.codes.push({ code, type: 'DM', ref: s.ref, fig: figId || '', src: 'inventaire' }); });
+  if (!k || (figId && !k.fig)) commitQuiet(m => { m.codes = m.codes || []; const e = m.codes.find(c => c.type === 'DM' && dm7(c.code) === code); if (e) { e.fig = figId || e.fig; e.ref = s.ref; } else m.codes.push({ code, type: 'DM', ref: s.ref, fig: figId || '', src: 'inventaire' }); });
   const fig = figId || (k && k.fig) || '';
-  const dup = list.includes(code);
+  const dup = list.includes(code) || (!!fig && list.some(c => (dmInfo(c) || {}).fig === fig));
   list.push(code);
   saveInv(); beep(!dup);
   const ids = new Set(list.map(c => (dmInfo(c) || {}).fig || c)), N = seriesTotal(s.ref);
