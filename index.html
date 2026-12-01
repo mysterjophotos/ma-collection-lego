@@ -604,7 +604,8 @@ async function syncFromDrive(opts={}){
     const files = await listFiles(folder.id);
     if (!files.length) { state.needSetup = true; state.conn = 'ok'; setSync('', 'Aucun fichier sur Drive'); render(); return; }
     const latest = files[0];
-    if (!(state.model && state.fileId === latest.id && !opts.force)) state.model = await downloadModel(latest.id);
+    const same = state.fileId === latest.id && (!latest.modifiedTime || !state.fileMeta || state.fileMeta.modifiedTime === latest.modifiedTime);
+    if (!(state.model && same && !opts.force)) state.model = await downloadModel(latest.id);
     state.fileId = latest.id; state.fileMeta = latest; state.needSetup = false; state.conn = 'ok';
     files.slice(1).forEach(f => drive('trash_file', { fileId: f.id }).catch(()=>{}));
     saveCache(); recalc(); render();
@@ -628,7 +629,7 @@ async function upload(label, mutate){
   try {
     if (state.folderId) {
       const files = await listFiles(state.folderId);
-      if (files[0] && state.fileId && files[0].id !== state.fileId) {
+      if (files[0] && state.fileId && (files[0].id !== state.fileId || (files[0].modifiedTime && state.fileMeta && state.fileMeta.modifiedTime && files[0].modifiedTime !== state.fileMeta.modifiedTime))) {
         state.model = await downloadModel(files[0].id);
         state.fileId = files[0].id;
         if (mutate) mutate(state.model);

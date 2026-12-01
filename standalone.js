@@ -82,6 +82,34 @@
     return String(q || '').replace(/parentId\s*=\s*'([^']+)'/g, "'$1' in parents").replace(/\btitle\b/g, 'name');
   }
   const asFile = f => ({ id: f.id, title: f.name, name: f.name, mimeType: f.mimeType, modifiedTime: f.modifiedTime, parents: f.parents });
+  // Le fichier de collection est toujours réécrit EN PLACE (même identifiant) : ainsi le fichier créé par Claude
+  // reste celui que Claude voit (son connecteur Drive ne voit que les fichiers qu'il a créés lui-même).
+  const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', FILE_NAME = 'LEGO-Collection.xlsx', ANCHOR = 'ancre-collection-lego.txt';
+  let currentId = null, migrated = null;
+  async function patchContent(id, b64, meta){
+    const fd = new FormData();
+    fd.append('metadata', new Blob([JSON.stringify(meta || {})], { type: 'application/json' }));
+    fd.append('file', new Blob([b64ToBytes(b64)], { type: XLSX_MIME }));
+    return (await gfetch(UPLOAD + '/files/' + encodeURIComponent(id) + '?uploadType=multipart&fields=id,name,mimeType,modifiedTime,parents', { method: 'PATCH', body: fd })).json();
+  }
+  async function listByName(name){
+    const p = new URLSearchParams({ q: "name = '" + name + "' and trashed = false", fields: 'files(id,name,mimeType,modifiedTime,createdTime,parents)', orderBy: 'modifiedTime desc', pageSize: '50', spaces: 'drive' });
+    return ((await (await gfetch(API + '/files?' + p)).json()).files || []);
+  }
+  // Fichier relais créé par Claude : on y recopie la collection la plus récente, puis on range les autres copies.
+  function migrate(){
+    if (migrated) return migrated;
+    migrated = (async () => {
+      const anchors = await listByName(ANCHOR); if (!anchors.length) return;
+      const a = anchors[0], parent = (a.parents || [])[0];
+      const files = (await listByName(FILE_NAME)).filter(f => !parent || (f.parents || []).includes(parent));
+      if (!files.length) return;
+      const buf = await (await gfetch(API + '/files/' + encodeURIComponent(files[0].id) + '?alt=media')).arrayBuffer();
+      await patchContent(a.id, bytesToB64(buf), { name: FILE_NAME, mimeType: XLSX_MIME, description: '' });
+      for (const f of files) await gfetch(API + '/files/' + encodeURIComponent(f.id), { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ trashed: true }) }).catch(() => {});
+    })().catch(e => { migrated = null; console.warn('Migration du fichier relais impossible', e); });
+    return migrated;
+  }
   function b64ToBytes(b64){ const s = atob(b64.replace(/\s/g, '')); const u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); return u; }
   function bytesToB64(buf){ const u = new Uint8Array(buf); let s = ''; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return btoa(s); }
   const DRIVE_TOOLS = {
@@ -92,10 +120,15 @@
       return { files: (j.files || []).map(asFile) };
     },
     async download_file_content(a){
+      currentId = a.fileId;
       const buf = await (await gfetch(API + '/files/' + encodeURIComponent(a.fileId) + '?alt=media')).arrayBuffer();
       return { base64Content: bytesToB64(buf) };
     },
     async create_file(a){
+      if (a.title === FILE_NAME && a.base64Content && currentId) {
+        try { const j = await patchContent(currentId, a.base64Content, {}); return asFile(j); }
+        catch (e) { /* fichier disparu : on en crée un nouveau */ }
+      }
       const meta = { name: a.title, mimeType: a.contentMimeType };
       if (a.parentId) meta.parents = [a.parentId];
       if (!a.base64Content) { const j = await (await gfetch(API + '/files?fields=id,name,mimeType,modifiedTime,parents', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(meta) })).json(); return asFile(j); }
@@ -103,9 +136,11 @@
       fd.append('metadata', new Blob([JSON.stringify(meta)], { type: 'application/json' }));
       fd.append('file', new Blob([b64ToBytes(a.base64Content)], { type: a.contentMimeType || 'application/octet-stream' }));
       const j = await (await gfetch(UPLOAD + '/files?uploadType=multipart&fields=id,name,mimeType,modifiedTime,parents', { method: 'POST', body: fd })).json();
+      if (a.title === FILE_NAME) currentId = j.id;
       return asFile(j);
     },
     async trash_file(a){
+      if (a.fileId === currentId) return { id: a.fileId, trashed: false };
       await gfetch(API + '/files/' + encodeURIComponent(a.fileId), { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ trashed: true }) });
       return { id: a.fileId, trashed: true };
     }
@@ -137,7 +172,7 @@
   /* ---------- interface identique à claude.use('mcp') ---------- */
   const mcp = Object.freeze({
     async callTool(server, tool, input){
-      if (server === 'Google Drive') { const f = DRIVE_TOOLS[tool]; if (!f) throw { code: 'tool_error', message: 'Outil inconnu : ' + tool }; return { payload: await f(input || {}) }; }
+      if (server === 'Google Drive') { await migrate(); const f = DRIVE_TOOLS[tool]; if (!f) throw { code: 'tool_error', message: 'Outil inconnu : ' + tool }; return { payload: await f(input || {}) }; }
       if (server === 'Brickfact') return { payload: await brickfact(tool, input || {}) };
       throw { code: 'server_not_connected', message: server };
     }
