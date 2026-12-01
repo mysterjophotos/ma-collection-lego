@@ -304,6 +304,14 @@ tr[data-open]{cursor:pointer}
 #scan .log div{display:flex;gap:6px;align-items:baseline}
 .scanbtn{flex:0 0 auto;width:46px;height:46px;border-radius:14px;display:grid;place-items:center;background:var(--yellow);color:var(--blue-ink);box-shadow:0 4px 0 var(--yellow-deep)}
 .scanbtn svg{width:26px;height:26px}
+.figpick{display:grid;grid-template-columns:repeat(auto-fill,minmax(78px,1fr));gap:6px}
+.figpick.sm{grid-template-columns:repeat(auto-fill,minmax(58px,1fr))}
+.figpick .fp{display:flex;flex-direction:column;align-items:center;gap:2px;padding:4px;border-radius:10px;border:2px solid var(--line);background:#fff;font:inherit;font-size:.68rem;font-weight:700;line-height:1.15;text-align:center;color:var(--ink);cursor:pointer}
+.figpick .fp .thumb{width:100%;aspect-ratio:3/4;height:auto;border:0;padding:0}
+.figpick .fp.done{border-color:var(--green)}
+.figpick button.fp.done{opacity:.55}
+.figpick .fp.lrn{border-style:dashed}
+.figpick .fp.miss{opacity:.38;filter:grayscale(1)}
 .searchbox .scanbtn{position:absolute;right:5px;top:50%;transform:translateY(-50%);width:40px;height:40px;border-radius:11px;box-shadow:none}
 .searchbox .scanbtn svg{width:24px;height:24px}
 .searchbox input[type=search]{padding-right:54px}
@@ -1195,35 +1203,70 @@ function invElsewhere(ref, o){
   if (!xs.length) return '';
   return xs.slice(0, 4).map(x => { const L = lockedSto(x.s.position); return `<div class="row nowrap"><span class="small b" style="flex:1">${x.s.position ? '📦 ' + esc(x.s.position) : 'à ranger'}${L ? ' 🔒' : ''}</span>${L ? '' : `<button class="btn primary sm" data-act="scan-add" data-id="${esc(x.s.id)}">+ Ici</button>`}</div>`; }).join('');
 }
-// Data Matrix d'une boîte de minifigurine : on compte les figurines distinctes par série.
+// Data Matrix d'une boîte de minifigurine : chaque code correspond à UN personnage précis de la série.
+// Un code inconnu est appris une seule fois (tu montres le personnage dans la liste), puis reconnu partout.
+const figsOfSeries = ref => (FIGS && FIGS[ref]) || [];
+const figNameOf = (ref, id) => (figsOfSeries(ref).find(f => f[0] === id) || [0, ''])[1];
+const shortFig = n => String(n || '').split(' - ')[0];
+function seriesTotal(ref){ return figsOfSeries(ref).length || 12; }
 function invFig(code, o){
   const inv = state.inv; inv.figs = inv.figs || {};
   const series = setsIn(o.name).map(x => x.s).filter(s => isCMF(s.ref));
   let target = null; const known = dmInfo(code);
   if (known) target = series.find(s => fold(s.ref) === fold(known.ref) && inv.present.includes(s.id)) || series.find(s => fold(s.ref) === fold(known.ref));
+  if (known && !target) { beep(false); scanMsg(`<div class="last">${esc(shortFig(figNameOf(known.ref, known.fig)) || 'Figurine')} · série ${esc(known.ref)}</div><div class="small muted b">Cette série n’est pas attendue dans ${esc(o.name)}.</div>`); return; }
   if (!target && inv.lastSeries) target = series.find(s => s.id === inv.lastSeries);
   if (!target && series.length === 1) target = series[0];
   if (!target) {
     beep(false);
     if (!series.length) { scanMsg(`<div class="last">Code de figurine ${esc(code)}</div><div class="small muted b">Aucune série de minifigurines attendue dans ${esc(o.name)}.</div>`); return; }
-    scanMsg(`<div class="last">Figurine ${esc(code)} : quelle série ?</div><div class="small muted b">Scanne d’abord le code-barres d’une boîte de la série, ou choisis :</div>` + series.map(s => `<button class="btn sm" data-act="scan-series" data-id="${esc(s.id)}" data-code="${esc(code)}">${esc(s.ref)} ${esc(s.name || '')}</button>`).join(''));
+    scanMsg(`<div class="last">Nouvelle figurine : de quelle série ?</div>` + series.map(s => `<button class="btn sm" data-act="scan-series" data-id="${esc(s.id)}" data-code="${esc(code)}">${esc(s.ref)} ${esc(s.name || '')}</button>`).join(''));
     return;
   }
-  invFigAdd(target, code, !known);
+  if (known && known.fig) return invFigAdd(target, code, known.fig);
+  figPicker(target, code);
 }
-function invFigAdd(s, code, learn){
+// Grille des personnages de la série : on touche celui qui correspond à la boîte scannée (une seule fois par code).
+function figPicker(s, code){
+  const list = figsOfSeries(s.ref);
+  if (!list.length) { loadFigs(); return invFigAdd(s, code, ''); }
+  const done = new Set(((state.inv.figs || {})[s.id] || []).map(c => (dmInfo(c) || {}).fig).filter(Boolean));
+  const learned = new Set((state.model.codes || []).filter(c => c.type === 'DM' && fold(c.ref) === fold(s.ref) && c.fig).map(c => c.fig));
+  beep(false);
+  scanMsg(`<div class="last">Code inconnu — quel personnage est dans cette boîte ?</div><div class="small muted b">${esc(s.ref)} ${esc(s.name || '')} · à faire une seule fois par personnage</div>
+    <div class="figpick">${list.map(([id, nm]) => `<button class="fp ${done.has(id) ? 'done' : ''} ${learned.has(id) ? 'lrn' : ''}" data-act="fig-pick" data-id="${esc(s.id)}" data-code="${esc(code)}" data-fid="${esc(id)}" title="${esc(nm)}">${figImg(id)}<span>${esc(shortFig(nm))}</span></button>`).join('')}</div>
+    <button class="btn sm" data-act="fig-pick" data-id="${esc(s.id)}" data-code="${esc(code)}" data-fid="">Je ne sais pas (compter sans nom)</button>`);
+  requestAnimationFrame(patchFigImgs);
+}
+function invFigAdd(s, code, figId){
   const inv = state.inv; inv.figs = inv.figs || {};
-  const prev = String(s.figCodes || '').split(/[\s,;]+/).filter(Boolean);
   const list = inv.figs[s.id] || (inv.figs[s.id] = []);
   if (!inv.present.includes(s.id)) inv.present.push(s.id);
   inv.lastSeries = s.id;
-  if (learn) commitQuiet(m => { m.codes = m.codes || []; if (!m.codes.some(c => c.type === 'DM' && c.code === code)) m.codes.push({ code, type: 'DM', ref: s.ref, fig: '', src: 'inventaire' }); });
+  const k = dmInfo(code);
+  if (!k || (figId && !k.fig)) commitQuiet(m => { m.codes = m.codes || []; const e = m.codes.find(c => c.type === 'DM' && c.code === code); if (e) { e.fig = figId || e.fig; e.ref = s.ref; } else m.codes.push({ code, type: 'DM', ref: s.ref, fig: figId || '', src: 'inventaire' }); });
+  const fig = figId || (k && k.fig) || '';
   const dup = list.includes(code);
-  if (!dup) list.push(code);
+  list.push(code);
   saveInv(); beep(!dup);
-  const n = list.length, N = 12;
-  scanMsg(`<div class="last">${dup ? '↺ Déjà scannée' : '✅ Figurine'} · ${esc(s.ref)} ${esc(s.name || '')}</div><div class="small muted b">${n} / ${N} figurines distinctes${prev.length && !dup ? ` · ${prev.filter(c => !list.includes(c)).length} vues lors d’un inventaire précédent et pas encore rescannées` : ''}</div>`);
-  scanLog(dup ? '↺' : '🧍', `${esc(s.ref)} · ${n}/${N}`);
+  const ids = new Set(list.map(c => (dmInfo(c) || {}).fig || c)), N = seriesTotal(s.ref);
+  const missing = figsOfSeries(s.ref).filter(f => !ids.has(f[0]));
+  scanMsg(`<div class="last">${dup ? '⚠️ Doublon' : '✅'} ${esc(shortFig(figNameOf(s.ref, fig)) || 'Figurine')} · ${esc(s.ref)}</div>
+    <div class="small muted b">${ids.size} / ${N} personnages différents · ${list.length} boîte${list.length > 1 ? 's' : ''} scannée${list.length > 1 ? 's' : ''}${dup ? ' · ce personnage a déjà été scanné' : ''}</div>
+    ${missing.length && missing.length <= 6 ? `<div class="small b">Manquent : ${missing.map(f => esc(shortFig(f[1]))).join(', ')}</div>` : ''}`);
+  scanLog(dup ? '⚠️' : '🧍', `${esc(shortFig(figNameOf(s.ref, fig)) || s.ref)} · ${ids.size}/${N}`);
+}
+// Bilan par série dans l'écran d'inventaire : personnages trouvés (en couleur) et manquants (grisés).
+function invFigPanel(o){
+  const inv = state.inv, xs = setsIn(o.name).map(x => x.s).filter(s => isCMF(s.ref) && ((inv.figs || {})[s.id] || []).length);
+  return xs.map(s => {
+    const codes = inv.figs[s.id], ids = codes.map(c => (dmInfo(c) || {}).fig).filter(Boolean), cnt = {};
+    ids.forEach(id => cnt[id] = (cnt[id] || 0) + 1);
+    const list = figsOfSeries(s.ref), unk = codes.length - ids.length;
+    return `<section class="card col" style="gap:6px"><div class="spread"><b>${esc(s.ref)} ${esc(s.name || '')}</b><span class="chip ${Object.keys(cnt).length >= list.length && list.length ? 'good' : 'blue'}">${Object.keys(cnt).length} / ${seriesTotal(s.ref)}</span></div>
+      <div class="figpick sm">${list.map(([id, nm]) => `<span class="fp ${cnt[id] ? 'done' : 'miss'}" title="${esc(nm)}">${figImg(id)}<span>${esc(shortFig(nm))}${cnt[id] > 1 ? ' ×' + cnt[id] : ''}</span></span>`).join('')}</div>
+      ${unk ? `<div class="small muted b">${unk} boîte${unk > 1 ? 's' : ''} sans personnage identifié</div>` : ''}</section>`;
+  }).join('');
 }
 
 /* Scan depuis l'accueil : « est-ce que j'ai ce set ? » */
@@ -1238,7 +1281,7 @@ function homeScan(){
       scanLog(xs.length ? '✅' : '❌', esc(ref + ' ' + nm));
     };
     if (fmt === 'ref') return show(code);
-    if (!isProductCode(code, fmt)) { const k = dmInfo(code); beep(!!k); scanMsg(k ? `<div class="last">Figurine de la série ${esc(k.ref)}</div>` : `<div class="last">Code de figurine ${esc(code)}</div><div class="small muted b">Pas encore connu : il sera appris pendant l’inventaire.</div>`); return; }
+    if (!isProductCode(code, fmt)) { const k = dmInfo(code); beep(!!k); scanMsg(k ? `<div class="last">${k.fig ? esc(shortFig(figNameOf(k.ref, k.fig))) + ' · ' : 'Figurine de la '}série ${esc(k.ref)}</div>${k.fig ? `<div class="figpick sm"><span class="fp done">${figImg(k.fig)}<span>${esc(figNameOf(k.ref, k.fig))}</span></span></div>` : ''}` : `<div class="last">Code de figurine ${esc(code)}</div><div class="small muted b">Pas encore connu : il sera appris pendant l’inventaire.</div>`); return; }
     const ref = refForCode(code); if (ref) return show(ref);
     askRefForCode(code, show);
   });
@@ -1617,7 +1660,7 @@ function histLines(s){ return String(s.hist || '').split('\n').map(x => x.trim()
 function histAdd(s, from, to, why){ const l = histLines(s); l.push(dmy(today()) + ' · ' + (from || 'à ranger') + ' → ' + (to || 'à ranger') + (why ? ' (' + why + ')' : '')); s.hist = l.slice(-20).join('\n'); }
 function lockedSto(name){ const o = name ? storageByName(name) : null; return o && o.locked ? o : null; }
 function invFor(o){ return state.inv && fold(state.inv.sto) === fold(o.name) ? state.inv : null; }
-function invFigBadge(s){ const n = ((state.inv.figs || {})[s.id] || []).length; return isCMF(s.ref) && n ? `<span class="qb" style="left:6px;right:auto">${n}/12</span>` : ''; }
+function invFigBadge(s){ const c = (state.inv.figs || {})[s.id] || []; const n = new Set(c.map(x => (dmInfo(x) || {}).fig || x)).size; return isCMF(s.ref) && c.length ? `<span class="qb" style="left:6px;right:auto">${n}/${seriesTotal(s.ref)}</span>` : ''; }
 function invTile(x, mode){
   const s = x.s; const on = mode === 'add' || state.inv.present.includes(s.id);
   return `<div class="sq inv ${mode === 'add' ? 'add' : on ? 'on' : 'off'}" role="button" tabindex="0" data-act="${mode === 'add' ? 'inv-unadd' : 'inv-tog'}" data-id="${esc(s.id)}" title="${esc(s.ref + ' · ' + (s.name || ''))}">${thumb(s.ref)}<span class="ck">${mode === 'add' ? '+' : on ? '✓' : ''}</span>${invFigBadge(s)}<span class="rf">${esc(s.ref)}</span></div>`;
@@ -1652,6 +1695,7 @@ function inventoryHtml(o){
       <div class="row nowrap"><input type="search" id="inv-q" value="${esc(inv.q || '')}" placeholder="➕ Un set en trop dans la boîte ? n° ou nom" autocomplete="off" style="flex:1;min-width:0"><button class="scanbtn" data-act="inv-scan" aria-label="Scanner les codes-barres" title="Scanner">${SCAN_ICON}</button></div>
       ${invResults(o)}
     </section>
+    ${invFigPanel(o)}
     <section class="card col fill"><div class="fill scroll" data-scroll="inv-${esc(o.id)}">${list.length ? body : '<div class="empty">Aucun set attendu dans ce rangement.</div>'}</div></section>
     <section class="card col" style="gap:8px">
       <label class="row nowrap small b" style="gap:8px"><input type="checkbox" id="inv-lock" ${inv.lock ? 'checked' : ''} style="width:22px;height:22px"> 🔒 Boîte pleine : verrouiller après validation</label>
@@ -2310,7 +2354,8 @@ document.addEventListener('click', async ev => {
   if (act === 'inv-scan') return invScan();
   if (act === 'home-scan') return homeScan();
   if (act === 'scan-add') { if (state.inv && !state.inv.added.includes(el.dataset.id)) { state.inv.added.push(el.dataset.id); saveInv(); } const x = state.model.sets.find(z => z.id === el.dataset.id); beep(true); scanMsg(`<div class="last">➕ ${esc(x ? x.ref + ' ' + (x.name || '') : '')} ajouté à la boîte</div>`); scanLog('➕', esc(x ? x.ref : '')); return; }
-  if (act === 'scan-series') { const x = state.model.sets.find(z => z.id === el.dataset.id); if (x) invFigAdd(x, el.dataset.code, true); return; }
+  if (act === 'scan-series') { const x = state.model.sets.find(z => z.id === el.dataset.id); if (x) { state.inv.lastSeries = x.id; figPicker(x, el.dataset.code); } return; }
+  if (act === 'fig-pick') { const x = state.model.sets.find(z => z.id === el.dataset.id); if (x) invFigAdd(x, el.dataset.code, el.dataset.fid); return; }
   if (act === 'scan-new') { const ref = el.dataset.ref; closeScanner(); const c = cat(ref) || {}; state.addDest = 'collection'; state.addPrefill = { ref, name: c.name || '', serie: mapTheme(c.theme), prixConseille: c.rrp || '', position: state.inv.sto, fromInv: true }; lastAuto = {}; go('ajouter'); return; }
   if (act === 'scan-open') { closeScanner(); openSheet(el.dataset.id, 'apercu'); return; }
   if (act === 'scan-go-add') { const ref = el.dataset.ref; closeScanner(); const c = cat(ref) || {}; state.addDest = el.dataset.dest; state.addPrefill = { ref, name: c.name || '', serie: mapTheme(c.theme), prixConseille: c.rrp || '' }; lastAuto = {}; go('ajouter'); return; }
@@ -2339,7 +2384,7 @@ document.addEventListener('click', async ev => {
     }
     commit(`Inventaire de ${name} validé` + (abs ? ` · ${abs} à ranger` : '') + (lock ? ' · 🔒' : ''), m => {
       m.sets.forEach(s => {
-        if (fold(s.position || '') === fold(name)) { if (present.has(s.id)) { s.vuLe = T; const fc = (inv.figs || {})[s.id]; if (fc && fc.length) { const all = [...new Set(String(s.figCodes || '').split(/[\s,;]+/).filter(Boolean).concat(fc))]; s.figCodes = all.join(' '); if (fc.length < 12) histAdd(s, name, name, fc.length + '/12 figurines scannées'); } } else { histAdd(s, name, '', 'absent à l’inventaire'); s.position = ''; } }
+        if (fold(s.position || '') === fold(name)) { if (present.has(s.id)) { s.vuLe = T; const fc = (inv.figs || {})[s.id]; if (fc && fc.length) { const all = [...new Set(String(s.figCodes || '').split(/[\s,;]+/).filter(Boolean).concat(fc))]; s.figCodes = all.join(' '); const got = new Set(fc.map(c => (dmInfo(c) || {}).fig).filter(Boolean)), miss = figsOfSeries(s.ref).filter(f => !got.has(f[0])); if (got.size && miss.length) histAdd(s, name, name, 'manque ' + miss.map(f => shortFig(f[1])).join(', ')); else if (!got.size && fc.length < 12) histAdd(s, name, name, fc.length + ' boîtes scannées'); } } else { histAdd(s, name, '', 'absent à l’inventaire'); s.position = ''; } }
         else if (added.has(s.id)) { histAdd(s, s.position, name, 'trouvé à l’inventaire'); s.position = name; s.vuLe = T; }
       });
       m.storage = m.storage || [];
