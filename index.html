@@ -1217,22 +1217,32 @@ const figsOfSeries = ref => (FIGS && FIGS[ref]) || [];
 const figNameOf = (ref, id) => (figsOfSeries(ref).find(f => f[0] === id) || [0, ''])[1];
 const shortFig = n => String(n || '').split(' - ')[0];
 function seriesTotal(ref){ return figsOfSeries(ref).length || 12; }
+// Série encodée pendant l'inventaire (pas encore de ligne dans la collection) : ligne provisoire, créée à la validation.
+const seriesBase = ref => String(((cat(ref) || {}).name) || ('Minifigures ' + ref)).replace(/\s*[–-]\s*série complète.*$/i, '').trim();
+function newSeries(ref){ const inv = state.inv; inv.newSer = inv.newSer || []; if (!inv.newSer.includes(ref)) { inv.newSer.push(ref); saveInv(); } return { id: 'NEW-' + ref, ref, name: seriesBase(ref), pending: true }; }
+function invSeries(o){ const inv = state.inv; return setsIn(o.name).map(x => x.s).filter(s => isCMF(s.ref)).concat((inv.newSer || []).map(r => ({ id: 'NEW-' + r, ref: r, name: seriesBase(r), pending: true }))); }
+const serById = (id, o) => state.model.sets.find(z => z.id === id) || (String(id).startsWith('NEW-') ? { id, ref: id.slice(4), name: seriesBase(id.slice(4)), pending: true } : null);
+const CMF_UNIT = 3.99;
+const cmfRefs = () => Object.keys(FIGS || {}).filter(r => isCMF(r) && figsOfSeries(r).length).sort();
 function invFig(code, o){
   const inv = state.inv; inv.figs = inv.figs || {};
-  const series = setsIn(o.name).map(x => x.s).filter(s => isCMF(s.ref));
+  const series = invSeries(o);
   let target = null; const known = dmInfo(code);
   if (known) target = series.find(s => fold(s.ref) === fold(known.ref) && inv.present.includes(s.id)) || series.find(s => fold(s.ref) === fold(known.ref));
-  if (known && !target) { beep(false); scanMsg(`<div class="last">${esc(shortFig(figNameOf(known.ref, known.fig)) || 'Figurine')} · série ${esc(known.ref)}</div><div class="small muted b">Cette série n’est pas attendue dans ${esc(o.name)}.</div>`); return; }
-  if (!target && inv.lastSeries) target = series.find(s => s.id === inv.lastSeries);
-  if (!target && series.length === 1) target = series[0];
+  if (known && !target) target = newSeries(known.ref);
+  if (!target && inv.lastSeries && !known) target = series.find(s => s.id === inv.lastSeries);
+  if (!target && series.length === 1 && !known) target = series[0];
   if (!target) {
     beep(false);
-    if (!series.length) { scanMsg(`<div class="last">Code de figurine ${esc(code)}</div><div class="small muted b">Aucune série de minifigurines attendue dans ${esc(o.name)}.</div>`); return; }
-    scanMsg(`<div class="last">Nouvelle figurine : de quelle série ?</div>` + series.map(s => `<button class="btn sm" data-act="scan-series" data-id="${esc(s.id)}" data-code="${esc(code)}">${esc(s.ref)} ${esc(s.name || '')}</button>`).join(''));
+    seriesMenu(code, series);
     return;
   }
   if (known && known.fig) return invFigAdd(target, code, known.fig);
   figPicker(target, code);
+}
+function seriesMenu(code, series){
+  const others = cmfRefs().filter(r => !series.some(s => s.ref === r));
+  scanMsg(`<div class="last">Code ${esc(code)} inconnu : de quelle série ?</div>` + series.map(s => `<button class="btn sm" data-act="scan-series" data-id="${esc(s.id)}" data-code="${esc(code)}">${esc(s.ref)} ${esc(s.name || '')}</button>`).join('') + others.map(r => `<button class="btn sm" data-act="scan-series" data-ref="${esc(r)}" data-code="${esc(code)}">＋ ${esc(r)} ${esc(seriesBase(r))}</button>`).join(''));
 }
 // Grille des personnages de la série : on touche celui qui correspond à la boîte scannée (une seule fois par code).
 function figPicker(s, code){
@@ -1243,7 +1253,7 @@ function figPicker(s, code){
   beep(false);
   scanMsg(`<div class="last">Code inconnu — quel personnage est dans cette boîte ?</div><div class="small muted b">${esc(s.ref)} ${esc(s.name || '')} · à faire une seule fois par personnage</div>
     <div class="figpick">${list.map(([id, nm]) => `<button class="fp ${done.has(id) ? 'done' : ''} ${learned.has(id) ? 'lrn' : ''}" data-act="fig-pick" data-id="${esc(s.id)}" data-code="${esc(code)}" data-fid="${esc(id)}" title="${esc(nm)}">${figImg(id)}<span>${esc(shortFig(nm))}</span></button>`).join('')}</div>
-    <button class="btn sm" data-act="fig-pick" data-id="${esc(s.id)}" data-code="${esc(code)}" data-fid="">Je ne sais pas (compter sans nom)</button>`);
+    <div class="row"><button class="btn sm" data-act="fig-pick" data-id="${esc(s.id)}" data-code="${esc(code)}" data-fid="">Je ne sais pas (compter sans nom)</button><button class="btn sm" data-act="fig-other" data-code="${esc(code)}">Autre série…</button></div>`);
   requestAnimationFrame(patchFigImgs);
 }
 function invFigAdd(s, code, figId){
@@ -1266,12 +1276,12 @@ function invFigAdd(s, code, figId){
 }
 // Bilan par série dans l'écran d'inventaire : personnages trouvés (en couleur) et manquants (grisés).
 function invFigPanel(o){
-  const inv = state.inv, xs = setsIn(o.name).map(x => x.s).filter(s => isCMF(s.ref) && ((inv.figs || {})[s.id] || []).length);
+  const inv = state.inv, xs = invSeries(o).filter(s => ((inv.figs || {})[s.id] || []).length);
   return xs.map(s => {
     const codes = inv.figs[s.id], ids = codes.map(c => (dmInfo(c) || {}).fig).filter(Boolean), cnt = {};
     ids.forEach(id => cnt[id] = (cnt[id] || 0) + 1);
     const list = figsOfSeries(s.ref), unk = codes.length - ids.length;
-    return `<section class="card col" style="gap:6px"><div class="spread"><b>${esc(s.ref)} ${esc(s.name || '')}</b><span class="chip ${Object.keys(cnt).length >= list.length && list.length ? 'good' : 'blue'}">${Object.keys(cnt).length} / ${seriesTotal(s.ref)}</span></div>
+    return `<section class="card col" style="gap:6px"><div class="spread"><b>${esc(s.ref)} ${esc(s.name || '')}${s.pending ? ' <span class="chip yellow">nouvelle</span>' : ''}</b><span class="chip ${Object.keys(cnt).length >= list.length && list.length ? 'good' : 'blue'}">${Object.keys(cnt).length} / ${seriesTotal(s.ref)}</span></div>
       <div class="figpick sm">${list.map(([id, nm]) => `<span class="fp ${cnt[id] ? 'done' : 'miss'}" title="${esc(nm)}">${figImg(id)}<span>${esc(shortFig(nm))}${cnt[id] > 1 ? ' ×' + cnt[id] : ''}</span></span>`).join('')}</div>
       ${unk ? `<div class="small muted b">${unk} boîte${unk > 1 ? 's' : ''} sans personnage identifié</div>` : ''}</section>`;
   }).join('');
@@ -1568,8 +1578,14 @@ function figValue(id){ const p = figPrice(id); return p ? p.value : null; }
 function allFigs(){
   if (!FIGS) { loadFigs(); return null; }
   const map = new Map();
-  state.calc.ownedRows.forEach(x => { const k = figPack(x.s); (FIGS[x.s.ref] || []).forEach(([id, name]) => { let o = map.get(id); if (!o) map.set(id, o = { id, name, n: 0, rows: [], k: { set: 0, indiv: 0, libre: 0 } }); o.n++; o.k[k]++; o.rows.push(x); }); });
+  state.calc.ownedRows.forEach(x => { const k = figPack(x.s); rowFigs(x.s).forEach(([id, name]) => { let o = map.get(id); if (!o) map.set(id, o = { id, name, n: 0, rows: [], k: { set: 0, indiv: 0, libre: 0 } }); o.n++; o.k[k]++; o.rows.push(x); }); });
   return [...map.values()];
+}
+// Figurines d'une ligne : pour une série scannée boîte par boîte, les personnages réellement identifiés ; sinon toute la liste du set.
+function rowFigs(s){
+  const codes = isCMF(s.ref) ? String(s.figCodes || '').split(/[\s,;]+/).filter(Boolean) : [];
+  if (!codes.length) return FIGS[s.ref] || [];
+  return codes.map(c => (dmInfo(c) || {}).fig).filter(Boolean).map(id => [id, figNameOf(s.ref, id)]);
 }
 // Conditionnement d'une figurine selon le set qui la contient :
 // série de minifigurines (boîtes ou sachets individuels) → scellée individuellement ; set monté → libre ; sinon → dans un set scellé.
@@ -2362,8 +2378,9 @@ document.addEventListener('click', async ev => {
   if (act === 'inv-scan') return invScan();
   if (act === 'home-scan') return homeScan();
   if (act === 'scan-add') { if (state.inv && !state.inv.added.includes(el.dataset.id)) { state.inv.added.push(el.dataset.id); saveInv(); } const x = state.model.sets.find(z => z.id === el.dataset.id); beep(true); scanMsg(`<div class="last">➕ ${esc(x ? x.ref + ' ' + (x.name || '') : '')} ajouté à la boîte</div>`); scanLog('➕', esc(x ? x.ref : '')); return; }
-  if (act === 'scan-series') { const x = state.model.sets.find(z => z.id === el.dataset.id); if (x) { state.inv.lastSeries = x.id; figPicker(x, el.dataset.code); } return; }
-  if (act === 'fig-pick') { const x = state.model.sets.find(z => z.id === el.dataset.id); if (x) invFigAdd(x, el.dataset.code, el.dataset.fid); return; }
+  if (act === 'scan-series') { const x = el.dataset.ref ? newSeries(el.dataset.ref) : serById(el.dataset.id); if (x) { state.inv.lastSeries = x.id; saveInv(); figPicker(x, el.dataset.code); } return; }
+  if (act === 'fig-other') { const o = storageByName(state.inv && state.inv.sto); if (o) seriesMenu(el.dataset.code, invSeries(o)); return; }
+  if (act === 'fig-pick') { const x = serById(el.dataset.id); if (x) invFigAdd(x, el.dataset.code, el.dataset.fid); return; }
   if (act === 'scan-new') { const ref = el.dataset.ref; closeScanner(); const c = cat(ref) || {}; state.addDest = 'collection'; state.addPrefill = { ref, name: c.name || '', serie: mapTheme(c.theme), prixConseille: c.rrp || '', position: state.inv.sto, fromInv: true }; lastAuto = {}; go('ajouter'); return; }
   if (act === 'scan-open') { closeScanner(); openSheet(el.dataset.id, 'apercu'); return; }
   if (act === 'scan-go-add') { const ref = el.dataset.ref; closeScanner(); const c = cat(ref) || {}; state.addDest = el.dataset.dest; state.addPrefill = { ref, name: c.name || '', serie: mapTheme(c.theme), prixConseille: c.rrp || '' }; lastAuto = {}; go('ajouter'); return; }
@@ -2392,8 +2409,17 @@ document.addEventListener('click', async ev => {
     }
     commit(`Inventaire de ${name} validé` + (abs ? ` · ${abs} à ranger` : '') + (lock ? ' · 🔒' : ''), m => {
       m.sets.forEach(s => {
-        if (fold(s.position || '') === fold(name)) { if (present.has(s.id)) { s.vuLe = T; const fc = (inv.figs || {})[s.id]; if (fc && fc.length) { const all = [...new Set(String(s.figCodes || '').split(/[\s,;]+/).filter(Boolean).concat(fc))]; s.figCodes = all.join(' '); const got = new Set(fc.map(c => (dmInfo(c) || {}).fig).filter(Boolean)), miss = figsOfSeries(s.ref).filter(f => !got.has(f[0])); if (got.size && miss.length) histAdd(s, name, name, 'manque ' + miss.map(f => shortFig(f[1])).join(', ')); else if (!got.size && fc.length < 12) histAdd(s, name, name, fc.length + ' boîtes scannées'); } } else { histAdd(s, name, '', 'absent à l’inventaire'); s.position = ''; } }
+        if (fold(s.position || '') === fold(name)) { if (present.has(s.id)) { s.vuLe = T; const fc = (inv.figs || {})[s.id]; if (fc && fc.length) { s.figCodes = fc.join(' '); const got = new Set(fc.map(c => (dmInfo(c) || {}).fig).filter(Boolean)), miss = figsOfSeries(s.ref).filter(f => !got.has(f[0])); if (got.size && miss.length) histAdd(s, name, name, 'manque ' + miss.map(f => shortFig(f[1])).join(', ')); else if (!got.size && fc.length < 12) histAdd(s, name, name, fc.length + ' boîtes scannées'); } } else { histAdd(s, name, '', 'absent à l’inventaire'); s.position = ''; } }
         else if (added.has(s.id)) { histAdd(s, s.position, name, 'trouvé à l’inventaire'); s.position = name; s.vuLe = T; }
+      });
+      // Séries encodées au scan : une ligne par série, prix LEGO = nombre de boîtes × prix unitaire.
+      (inv.newSer || []).forEach(ref => {
+        const fc = (inv.figs || {})['NEW-' + ref] || []; if (!fc.length) return;
+        const got = new Set(fc.map(c => (dmInfo(c) || {}).fig).filter(Boolean)), N = seriesTotal(ref), unit = CMF_UNIT;
+        const p = Math.round(fc.length * unit * 100) / 100;
+        const row = { id: newId('S'), ref, name: seriesBase(ref), serie: 'Minifigures', position: name, etat: 'Impeccable', cadeau: false, prixAchat: p, prixConseille: p, dateAchat: '', site: '', price: '', note: '', figCodes: fc.join(' '), vuLe: T };
+        histAdd(row, '', name, `encodé à l’inventaire · ${fc.length} boîte${fc.length > 1 ? 's' : ''} · ${got.size}/${N} personnages`);
+        m.sets.push(row);
       });
       m.storage = m.storage || [];
       let r = m.storage.find(x => fold(x.name) === fold(name));

@@ -91,7 +91,10 @@
       const fraisStock = sumK ? K / sumK * fraisTotal : 0;
       const theo = d ? base * Math.pow(1 + r, years) + fraisStock : null;
       const mp = prices[s.ref];
-      const mv = marketOf(mp);
+      let mv = marketOf(mp);
+      // Série de minifigurines encodée boîte par boîte : valeur = prix d'une boîte × nombre de boîtes scannées.
+      const boxes = /^710\d\d$/.test(String(s.ref)) ? String(s.figCodes || '').split(/[\s,;]+/).filter(Boolean).length : 0;
+      if (boxes && mp) { const v = [num(mp.value) / 12, num(mp.bf)].filter(x => x > 0); mv = v.length ? v.reduce((a, b) => a + b, 0) / v.length * boxes : null; }
       const marche = mv != null ? mv * (1 - decote(s.etat)) : null;
       let valeur, source;
       if (marche != null) { valeur = marche; source = 'marche'; }
