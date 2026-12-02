@@ -618,6 +618,7 @@ async function syncFromDrive(opts={}){
     files.slice(1).forEach(f => drive('trash_file', { fileId: f.id }).catch(()=>{}));
     saveCache(); recalc(); render();
     setSync('ok', 'Synchronisé avec Drive · ' + ago(latest.modifiedTime));
+    if ((state.model.sets || []).some(x => isPend(x.ref))) Promise.all([loadCodes(), loadCatalog()]).then(resolvePending);
   } catch (e) {
     state.conn = 'error'; state.connMsg = e.code === 'parse' ? e.message : driveErr(e);
     setSync('err', state.model ? 'Hors ligne · copie locale' : 'Erreur Drive');
@@ -1163,13 +1164,60 @@ function gotCodes(list, force){
 function handleCode(code, fmt, manual){ if (fmt !== 'ref' && !isProductCode(code, fmt)) code = dm7(code); if (SC.onCode) SC.onCode(code, fmt, manual); }
 function scanMsg(html){ const p = $('#scanpane'); if (p) p.innerHTML = html; }
 function scanLog(icon, text){ SC.log.unshift(`<div><span>${icon}</span><span>${text}</span></div>`); SC.log = SC.log.slice(0, 6); const l = $('#scanlog'); if (l) l.innerHTML = SC.log.join(''); }
-// Code produit inconnu : on propose de l'associer à une référence, puis on reprend le traitement.
-function askRefForCode(code, then){
-  beep(false);
-  scanMsg(`<div class="last">Code inconnu : ${esc(code)}</div><div class="row nowrap"><input type="text" id="scan-ref" inputmode="numeric" placeholder="N° du set (ex. 10316)" autocomplete="off"><button class="btn primary sm" id="scan-assoc">Associer</button></div>`);
-  const i = $('#scan-ref'), b = $('#scan-assoc');
-  const go = () => { const ref = (i.value || '').trim().replace(/-\d+$/, ''); if (!ref) return; commitQuiet(m => { m.codes = m.codes || []; m.codes.push({ code, type: 'EAN', ref, fig: '', src: 'manuel' }); }); scanMsg(''); then(ref); };
-  b.onclick = go; i.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); go(); } }); i.focus();
+// Article « à identifier » : encodé avec son seul code-barres ; la référence sera retrouvée plus tard (liste de codes) ou complétée dans Infos.
+const pendRef = code => 'EAN' + code;
+const isPend = r => /^EAN\d{8,14}$/.test(String(r || ''));
+// Recherche dans le catalogue complet par numéro ou par mots (anglais ; quelques mots français traduits).
+const CAT_SYN = { porte: 'key', cle: 'key', clef: 'key', cles: 'key', clefs: 'key', aimant: 'magnet', lampe: 'light', torche: 'torch', stylo: 'pen', montre: 'watch', figurine: 'minifigure', sac: 'bag', livre: 'book' };
+function catSearch(q, n){
+  q = fold(q).trim(); if (!q || !CATALOG) return [];
+  const out = [];
+  if (/^\d{3,}$/.test(q)) { for (const r in CATALOG) { if (r.startsWith(q)) out.push(r); if (out.length >= 60) break; } return out.sort((a, b) => a.length - b.length || a.localeCompare(b)).slice(0, n || 6); }
+  const toks = [...new Set(q.split(/[^a-z0-9]+/).filter(t => t.length > 1).map(t => CAT_SYN[t] || t))];
+  if (!toks.length) return [];
+  for (const r in CATALOG) { const h = fold(CATALOG[r][0] + ' ' + CATALOG[r][1] + ' ' + r); if (toks.every(t => h.includes(t))) out.push(r); }
+  return out.sort((a, b) => (CATALOG[b][2] || 0) - (CATALOG[a][2] || 0)).slice(0, n || 6);
+}
+// Code produit inconnu : recherche immédiate dans le catalogue (numéro ou nom), ou ajout « à identifier ».
+function askRefForCode(code, then, o){
+  beep(false); loadCatalog();
+  scanMsg(`<div class="last">Code inconnu : ${esc(code)}</div><div class="small muted b">Tape le numéro imprimé sur l’emballage ou quelques mots (ex. « porte clé vader »).</div>
+    <div class="row nowrap"><input type="text" id="scan-ref" placeholder="N° ou nom" autocomplete="off"><button class="btn primary sm" id="scan-assoc">OK</button></div>
+    <div id="scan-sugg" class="col" style="gap:4px"></div>
+    <button class="btn sm" id="scan-pend">＋ Ajouter sans référence${o ? ' dans ' + esc(o.name) : ''} (à compléter)</button>`);
+  const i = $('#scan-ref'), b = $('#scan-assoc'), sg = $('#scan-sugg');
+  const pick = ref => { ref = String(ref || '').trim().replace(/-\d+$/, ''); if (!ref) return; commitQuiet(m => { m.codes = m.codes || []; m.codes.push({ code, type: 'EAN', ref, fig: '', src: 'manuel' }); }); scanMsg(''); then(ref); };
+  const show = () => { const rs = catSearch(i.value); sg.innerHTML = rs.map(r => { const c = CATALOG[r]; return `<button class="btn sm" style="justify-content:flex-start;text-align:left" data-r="${esc(r)}"><b>${esc(r)}</b>&nbsp;${esc(c[0])} <span class="muted">· ${esc(c[1] || '')}${c[2] ? ' ' + c[2] : ''}</span></button>`; }).join('') || (i.value.trim().length > 2 && CATALOG ? '<div class="small muted b">Rien trouvé dans le catalogue.</div>' : ''); };
+  sg.onclick = e => { const x = e.target.closest('[data-r]'); if (x) pick(x.dataset.r); };
+  i.addEventListener('input', show);
+  b.onclick = () => { const v = i.value.trim(); if (/^\d{3,}(-\d+)?$/.test(v)) pick(v); else { const rs = catSearch(v); if (rs.length === 1) pick(rs[0]); else show(); } };
+  i.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); b.onclick(); } });
+  $('#scan-pend').onclick = () => addPending(code, o);
+}
+function addPending(code, o){
+  const pos = o ? o.name : '';
+  if (pos && lockedSto(pos)) { toast('🔒 ' + pos + ' est verrouillée.'); return; }
+  const id = newId('S');
+  const row = { id, ref: pendRef(code), name: 'À identifier', serie: '', position: pos, etat: 'Impeccable', cadeau: false, prixAchat: 0, prixConseille: 0, dateAchat: '', site: '', price: '', note: 'Code-barres ' + code + ' — à compléter', vuLe: today() };
+  histAdd(row, '', pos, 'ajouté au scan, référence inconnue');
+  commitQuiet(m => { if (!m.sets.find(x => x.id === id)) m.sets.push(Object.assign({}, row)); });
+  if (o && state.inv) { state.inv.present.push(id); saveInv(); }
+  beep(true); scanMsg(`<div class="last">➕ Article à identifier ajouté${pos ? ' dans ' + esc(pos) : ''}</div><div class="small muted b">Code ${esc(code)} · tu pourras le compléter dans Infos ; s’il est retrouvé, il sera complété tout seul.</div>`);
+  scanLog('➕', 'À identifier · ' + esc(code));
+}
+// Articles « à identifier » dont le code-barres est maintenant connu : complétés automatiquement.
+function resolvePending(){
+  const m = state.model; if (!m || !CODES) return;
+  const todo = (m.sets || []).filter(s => isPend(s.ref) && refForCode(s.ref.slice(3)));
+  if (!todo.length) return;
+  commit(todo.length + ' article' + (todo.length > 1 ? 's' : '') + ' identifié' + (todo.length > 1 ? 's' : ''), mm => mm.sets.forEach(s => {
+    if (!isPend(s.ref)) return; const code = s.ref.slice(3), ref = refForCode(code); if (!ref) return;
+    const c = cat(ref) || {}; s.ref = ref;
+    if (!s.name || s.name === 'À identifier') s.name = c.name || '';
+    if (!s.serie) s.serie = mapTheme(c.theme) || '';
+    if (!num(s.prixConseille) && c.rrp) s.prixConseille = c.rrp;
+    s.note = String(s.note || '').replace(/Code-barres \d+ — à compléter/, '').trim();
+  }));
 }
 // Enregistrement discret (codes appris pendant un scan) : regroupé, envoyé à la fermeture du scanner ou après 30 s.
 const quietM = []; let quietT = null;
@@ -1182,7 +1230,7 @@ function invScan(){
   openScanner('Inventaire · ' + o.name, (code, fmt, manual) => {
     if (!state.inv) return;
     if (fmt === 'ref') return invRef(code, o);
-    if (isProductCode(code, fmt)) { const ref = refForCode(code); if (ref) return invRef(ref, o); return askRefForCode(code, r => invRef(r, o)); }
+    if (isProductCode(code, fmt)) { const ref = refForCode(code); if (ref) return invRef(ref, o); return askRefForCode(code, r => invRef(r, o), o); }
     invFig(code, o);
   });
 }
@@ -2350,7 +2398,9 @@ document.addEventListener('click', async ev => {
     const before = state.model.sets.find(x => x.id === id) || {};
     const moved = fold(before.position || '') !== fold(s.position || '');
     if (moved) { const L = lockedSto(before.position) || lockedSto(s.position); if (L) { toast('🔒 ' + L.name + ' est verrouillée : déverrouille-la d’abord (Stockage).'); return; } }
-    commit('Modifications enregistrées', m => { const i = m.sets.findIndex(x => x.id === id); if (i >= 0) { const o = m.sets[i]; const n = Object.assign({}, o, s); if (fold(o.position || '') !== fold(s.position || '')) histAdd(n, o.position, s.position, 'déplacé'); m.sets[i] = n; } if (eanNew) saveEan(m, s.ref, ean); });
+    const learnCode = isPend(before.ref) && !isPend(s.ref) ? before.ref.slice(3) : '';
+    if (learnCode) { const c = cat(s.ref) || {}; if (!s.name || s.name === 'À identifier') s.name = c.name || s.name; if (!s.serie) s.serie = mapTheme(c.theme) || ''; s.note = String(s.note || '').replace(/Code-barres \d+ — à compléter/, '').trim(); }
+    commit('Modifications enregistrées', m => { if (learnCode) { m.codes = m.codes || []; if (!m.codes.some(c => c.code === learnCode)) m.codes.push({ code: learnCode, type: 'EAN', ref: s.ref, fig: '', src: 'manuel' }); } const i = m.sets.findIndex(x => x.id === id); if (i >= 0) { const o = m.sets[i]; const n = Object.assign({}, o, s); if (fold(o.position || '') !== fold(s.position || '')) histAdd(n, o.position, s.position, 'déplacé'); m.sets[i] = n; } if (eanNew) saveEan(m, s.ref, ean); });
     openSheet(id, 'apercu'); return;
   }
   if (act === 'dup') {
