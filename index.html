@@ -1179,12 +1179,13 @@ function catSearch(q, n){
   return out.sort((a, b) => (CATALOG[b][2] || 0) - (CATALOG[a][2] || 0)).slice(0, n || 6);
 }
 // Code produit inconnu : recherche immédiate dans le catalogue (numéro ou nom), ou ajout « à identifier ».
-function askRefForCode(code, then, o){
+function askRefForCode(code, then, o, inAdd){
   beep(false); loadCatalog();
   scanMsg(`<div class="last">Code inconnu : ${esc(code)}</div><div class="small muted b">Tape le numéro imprimé sur l’emballage ou quelques mots (ex. « porte clé vader »).</div>
     <div class="row nowrap"><input type="text" id="scan-ref" placeholder="N° ou nom" autocomplete="off"><button class="btn primary sm" id="scan-assoc">OK</button></div>
     <div id="scan-sugg" class="col" style="gap:4px"></div>
     <button class="btn sm" id="scan-pend">＋ Ajouter sans référence${o ? ' dans ' + esc(o.name) : ''} (à compléter)</button>`);
+  if (inAdd) { $('#scan-pend').onclick = () => { closeScanner(); const r = $('#a-ref'), n = $('#a-name'), e = $('#a-ean'), no = $('#a-note'); if (r) { r.value = pendRef(code); updatePreview(false); } if (n) n.value = 'À identifier'; ['a-serie', 'a-prixConseille'].forEach(k => { const x = document.getElementById(k); if (x) x.value = ''; }); lastAuto = {}; if (e) { e.value = ''; } if (no && !no.value) no.value = 'Code-barres ' + code + ' — à compléter'; toast('Complète ce que tu sais, puis « Ajouter ».'); }; }
   const i = $('#scan-ref'), b = $('#scan-assoc'), sg = $('#scan-sugg');
   const pick = ref => { ref = String(ref || '').trim().replace(/-\d+$/, ''); if (!ref) return; commitQuiet(m => { m.codes = m.codes || []; m.codes.push({ code, type: 'EAN', ref, fig: '', src: 'manuel' }); }); scanMsg(''); then(ref); };
   const show = () => { const rs = catSearch(i.value); sg.innerHTML = rs.map(r => { const c = CATALOG[r]; return `<button class="btn sm" style="justify-content:flex-start;text-align:left" data-r="${esc(r)}"><b>${esc(r)}</b>&nbsp;${esc(c[0])} <span class="muted">· ${esc(c[1] || '')}${c[2] ? ' ' + c[2] : ''}</span></button>`; }).join('') || (i.value.trim().length > 2 && CATALOG ? '<div class="small muted b">Rien trouvé dans le catalogue.</div>' : ''); };
@@ -1192,7 +1193,7 @@ function askRefForCode(code, then, o){
   i.addEventListener('input', show);
   b.onclick = () => { const v = i.value.trim(); if (/^\d{3,}(-\d+)?$/.test(v)) pick(v); else { const rs = catSearch(v); if (rs.length === 1) pick(rs[0]); else show(); } };
   i.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); b.onclick(); } });
-  $('#scan-pend').onclick = () => addPending(code, o);
+  if (!inAdd) $('#scan-pend').onclick = () => addPending(code, o);
 }
 function addPending(code, o){
   const pos = o ? o.name : '';
@@ -1821,7 +1822,7 @@ function addHtml(){
   return `<div class="spread on-blue"><h1>${dest === 'envies' ? 'Nouvelle envie' : 'Nouveau set'}</h1>
       <div class="seg" role="tablist"><button class="${dest === 'collection' ? 'on' : ''}" data-act="dest" data-dest="collection">Collection</button><button class="${dest === 'envies' ? 'on' : ''}" data-act="dest" data-dest="envies">★ Envies</button></div></div>
     <section class="card col fill scrollsafe">
-    <div class="form"><label class="f wide">Numéro du set<input type="text" id="a-ref" class="refin" value="${esc(base.ref)}" inputmode="numeric" autocomplete="off" placeholder="ex. 10294"></label></div>
+    <div class="form"><label class="f wide">Numéro du set<span class="row nowrap" style="gap:6px"><input type="text" id="a-ref" class="refin" value="${esc(base.ref)}" inputmode="numeric" autocomplete="off" placeholder="ex. 10294 — ou scanne le code-barres" style="flex:1;min-width:0"><button type="button" class="scanbtn" style="width:46px;height:46px;box-shadow:none" data-act="add-scan" aria-label="Scanner le code-barres pour trouver le set">${SCAN_ICON}</button></span></label></div>
     <div id="a-preview"></div>
     <div class="form">
       ${dest === 'envies' ? `
@@ -1857,7 +1858,7 @@ function updatePreview(fill){
     if (fill) autoFill(ref, { name: c.name, serie: mapTheme(c.theme), prixConseille: c.rrp ? num(c.rrp).toFixed(2) : '' });
   } else {
     const loading = !CATALOG && catalogLoading;
-    el.innerHTML = `<div class="preview">${thumb(ref)}<div style="display:grid;gap:4px"><div class="small muted b">${loading ? 'Recherche dans le catalogue…' : /^\d{3,}$/.test(ref) ? 'Set introuvable dans le catalogue.' : 'Tape le numéro complet du set.'}</div>
+    el.innerHTML = `<div class="preview">${thumb(ref)}<div style="display:grid;gap:4px"><div class="small muted b">${isPend(ref) ? 'Article à identifier (code-barres ' + esc(ref.slice(3)) + ') : il sera complété tout seul s’il est retrouvé, ou plus tard dans Infos.' : loading ? 'Recherche dans le catalogue…' : /^\d{3,}$/.test(ref) ? 'Set introuvable dans le catalogue.' : 'Tape le numéro complet du set.'}</div>
       <div class="row">${warn}${sample && /^\d{3,}$/.test(ref) && !loading ? '<button class="btn sm primary" data-act="ai-fill" id="btn-aifill">Compléter avec Claude</button>' : ''}</div></div></div>`;
   }
 }
@@ -2422,6 +2423,18 @@ document.addEventListener('click', async ev => {
   /* scanner */
   if (act === 'fig-kind') { state.figKind = el.dataset.k; state.scroll.figs = 0; return render(); }
   if (act === 'scan-close') return closeScanner();
+  // Ajout par code-barres : le code connu donne la référence ; sinon recherche dans le catalogue (ou « à identifier »).
+  if (act === 'add-scan') {
+    loadCatalog();
+    const put = (ref, code) => { closeScanner(); const r = $('#a-ref'); if (r) { r.value = ref; updatePreview(true); } const e = $('#a-ean'); if (e && code) { e.value = code; e.dataset.auto = ''; } };
+    openScanner('Ajouter par code-barres', (code, fmt) => {
+      if (fmt === 'ref') return put(code, '');
+      if (!isProductCode(code, fmt)) { beep(false); scanMsg('<b>Ce n’est pas un code-barres de boîte.</b><div class="small muted b">Pour une minifigurine, passe par l’inventaire de sa boîte de rangement.</div>'); return; }
+      const ref = refForCode(code); if (ref) { beep(true); return put(ref, code); }
+      askRefForCode(code, r => put(r, code), null, true);
+    });
+    return;
+  }
   if (act === 'ean-scan') { const p = el.dataset.p; openScanner('Code-barres du set', (code, fmt) => { if (fmt === 'ref' || !isProductCode(code, fmt)) { beep(false); scanMsg('<b>Ce n’est pas un code-barres de boîte.</b>'); return; } beep(true); closeScanner(); const i = document.getElementById(p + 'ean'); if (i) { i.value = code; i.focus(); } }); return; }
   if (act === 'scan-photo') { const f = $('#scan-file'); if (f) f.click(); return; }
   if (act === 'scan-man') return scanManual();
